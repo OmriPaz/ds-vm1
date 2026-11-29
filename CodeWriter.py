@@ -1,6 +1,8 @@
 import os
 
+# ORDER IS IMPORTANT HERE
 SEGMENTS = {"local": "LCL", "argument": "ARG", "this": "THIS", "that": "THAT"}
+
 TEMP_BASE = 5
 POINTER_BASE = 3
 
@@ -16,6 +18,7 @@ class CodeWriter:
         self.out = open(output_path, "w")
         self.file_name = None
         self.label_count = 0
+        self.current_function = ""
 
     def _emit(self, *lines):
         for line in lines:
@@ -26,6 +29,11 @@ class CodeWriter:
 
     def _pop_d(self):
         self._emit("@SP", "AM=M-1", "D=M")
+
+    def _push_state(self):
+        for seg in SEGMENTS.values():
+            self._emit(f"@{seg}", "D=M")
+            self._push_d()
 
     def writeArithmetic(self, command):
         if command in UNARY:
@@ -81,3 +89,43 @@ class CodeWriter:
 
     def close(self):
         self.out.close()
+
+    def writeLabel(self, label):
+        self._emit(f"({self.current_function}${label})")
+
+    def writeGoto(self, label):
+        self._emit(f"@{self.current_function}${label}", "0;JMP")
+
+    def writeIf(self, label):
+        self._pop_d()  # Assume output is valid
+        self._emit(f"@{self.current_function}${label}", "D;JNE")
+
+    def writeCall(self, functionName, nArgs):
+        ret = f"{self.current_function}$ret.{self.label_count}"
+        self.label_count += 1
+        self._emit(f"@{ret}", "D=A")
+        self._push_d()
+        self._push_state()
+        self._emit("@SP", "D=M", "@LCL", "M=D", "@ARG", "M=D",
+                   f"@{nArgs + 5}", "D=A", "@ARG", "M=M-D")
+        self._emit(f"@{functionName}", "0;JMP")
+        self._emit(f"({ret})")
+    
+    def writeFunction(self, functionName, nVars):
+        self.current_function = functionName
+        self._emit(f"({functionName})")
+        for _ in range(nVars):
+            self._emit("@0", "D=A")
+            self._push_d()
+
+    def writeReturn(self):
+        # endFrame
+        self._emit("@LCL", "D=M", "@R13", "M=D")
+        # Return address
+        self._emit("@R13", "D=M", "@5", "A=D-A", "D=M", "@R14", "M=D")
+        self._pop_d()
+        self._emit("@ARG", "A=M", "M=D", "D=A", "@SP", "M=D+1")
+        for idx, seg in enumerate(('THAT', 'THIS', 'ARG', 'LCL')):
+            self._emit("@R13", "D=M", f"@{idx+1}", "A=D-A",
+                       "D=M", f"@{seg}", "M=D")
+        self._emit("@R14", "A=M", "0;JMP")
